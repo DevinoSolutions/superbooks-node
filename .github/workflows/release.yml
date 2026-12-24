@@ -6,15 +6,16 @@ on:
 
 permissions:
   contents: read
-  # Required for npm trusted publishing: lets the job mint the OIDC token npm
-  # verifies instead of a long-lived publish token.
-  id-token: write
 
 jobs:
-  publish:
-    name: Publish to npm
+  # The gate runs in a job with no publish identity and uploads the packed
+  # tarball; the `publish` job below only publishes that tarball.
+  verify:
+    name: Test and pack
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
 
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +29,7 @@ jobs:
 
       # Trusted publishing requires npm >= 11.5.1, newer than the bundled CLI.
       - name: Upgrade npm
-        run: npm install -g npm@latest
+        run: npm install -g npm@11.21.3
 
       - name: Check the tag matches the declared version
         run: |
@@ -49,6 +50,50 @@ jobs:
       - run: npm test
       - run: npm run build
 
+      # What `prepublishOnly` (build, then leak-scan) used to do at publish time now runs
+      # here, before the tarball is packed.
+      - run: npm run leak-scan
+
+      - name: Pack
+        run: |
+          mkdir -p release-pack
+          npm pack --pack-destination release-pack
+          ls -l release-pack
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-pack
+          path: release-pack/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to npm
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Required for npm trusted publishing: lets the job mint the OIDC token npm
+      # verifies instead of a long-lived publish token.
+      id-token: write
+
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          # Trusted publishing requires Node >= 22.14.0.
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing requires npm >= 11.5.1, newer than the bundled CLI.
+      - name: Upgrade npm
+        run: npm install -g npm@11.21.3
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-pack
+          path: release-pack
+
       # No --provenance flag: trusted publishing attaches provenance on its own.
       - name: Publish
-        run: npm publish --access public
+        run: npm publish release-pack/*.tgz --access public
